@@ -158,27 +158,33 @@ if [ "$notification_type" = "idle_prompt" ] && [ -n "$cwd" ]; then
 		done
 	done
 
-	# Second, independent check: a `fork` subagent (Agent tool,
-	# subagent_type "fork") runs in-process, sharing the model/session
-	# infrastructure rather than spawning an OS child - it never shows up in
-	# claude agents --json or via pgrep, so the check above is blind to it.
-	# Dispatching a fork intentionally ends the current turn (that's the
-	# point - keep chatting while it churns in the background), so idle_prompt
-	# fires whether or not the fork has actually returned yet. We detect a
-	# still-running fork directly from the transcript instead: every fork's
-	# Agent tool_use gets a matching tool_result appended once it completes,
-	# so a tool_use with no later tool_result means it's still in flight.
+	# Second, independent check: any subagent dispatched via the Agent tool
+	# (fork, Explore, general-purpose, whatever) runs in-process, sharing the
+	# model/session infrastructure rather than spawning an OS child - none of
+	# them show up in claude agents --json or via pgrep, so the check above
+	# is blind to all of them. Originally this only checked subagent_type
+	# "fork" (forking explicitly ends the current turn by design, to keep
+	# chatting while it churns), but a plain Explore dispatch (ENG-531) hit
+	# the exact same gap: idle_prompt fired while it was still running. Since
+	# a normal (blocking) tool call always gets its result before a turn can
+	# end, ANY tool_use with no later tool_result at idle_prompt time is
+	# inherently still-async work in flight - so rather than keep
+	# enumerating subagent types one at a time as new ones get reported, we
+	# check unresolved tool_use generically, regardless of tool name or
+	# subagent type. Bounded to the last 3000 transcript lines rather than
+	# the whole file - only recent history is ever relevant here, and this
+	# cut full-file scan time from ~0.7s to ~0.2s on the largest real
+	# transcript on this machine (~12k lines, 27MB).
 	if [ -n "$transcript" ] && [ -f "$transcript" ]; then
-		fork_ids=$(tr -d '\000' < "$transcript" 2>/dev/null \
-			| grep -F '"subagent_type":"fork"' \
-			| jq -r '.message.content[]? | select(.type=="tool_use" and .name=="Agent" and .input.subagent_type=="fork") | .id' 2>/dev/null)
-		if [ -n "$fork_ids" ]; then
-			result_ids=$(tr -d '\000' < "$transcript" 2>/dev/null \
-				| grep -F '"tool_result"' \
+		recent=$(tail -n 3000 "$transcript" 2>/dev/null | tr -d '\000')
+		use_ids=$(printf '%s' "$recent" | grep -F '"tool_use"' \
+			| jq -r '.message.content[]? | select(.type=="tool_use") | .id' 2>/dev/null)
+		if [ -n "$use_ids" ]; then
+			result_ids=$(printf '%s' "$recent" | grep -F '"tool_result"' \
 				| jq -r '.message.content[]? | select(.type=="tool_result") | .tool_use_id' 2>/dev/null)
-			for fid in $fork_ids; do
-				if ! printf '%s\n' "$result_ids" | grep -qF "$fid"; then
-					printf '%s\n' "Claude: $project | $label | suppressed (fork $fid still in flight)" >> "$LOG"
+			for uid in $use_ids; do
+				if ! printf '%s\n' "$result_ids" | grep -qF "$uid"; then
+					printf '%s\n' "Claude: $project | $label | suppressed (tool call $uid still in flight)" >> "$LOG"
 					exit 0
 				fi
 			done
