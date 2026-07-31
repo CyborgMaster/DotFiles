@@ -63,14 +63,6 @@
     "type": "command",
     "command": "bash \"$HOME/.claude/statusline-command.sh\""
   },
-  "extraKnownMarketplaces": {
-    "cathedral-ecosystem": {
-      "source": {
-        "source": "github",
-        "repo": "CathedralSystems/cathedral-ecosystem"
-      }
-    }
-  },
   "fastMode": true,
   "skipDangerousModePermissionPrompt": true,
   "theme": "dark",
